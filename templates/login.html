@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <title>Hurdle - Login</title>
+    <style>
+        * { box-sizing: border-box; font-family: Arial, sans-serif; }
+        body { background-color: salmon; color: black; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; }
+        .card { background-color: #ffe4de; border: 3px solid black; padding: 30px; width: 340px; text-align: center; border-radius: 8px; }
+        h1 { margin-top: 0; font-size: 24px; }
+        input { width: 100%; padding: 10px; margin: 8px 0; border: 2px solid black; background: white; font-size: 16px; }
+        button { width: 100%; padding: 10px; margin-top: 10px; background-color: black; color: salmon; border: none; font-size: 16px; font-weight: bold; cursor: pointer; }
+        button:hover { opacity: 0.85; }
+        .toggle { margin-top: 15px; font-size: 14px; cursor: pointer; text-decoration: underline; }
+        #msg { margin-top: 12px; font-weight: bold; font-size: 14px; }
+    </style>
+</head>
+<body>
+    <div class="card">
+        <h1 id="form-title">Login to The Hurdle</h1>
+        <input type="text" id="username" placeholder="Username" required />
+        <input type="password" id="password" placeholder="Password" required />
+        <button id="submit-btn" onclick="submitAuth()">Login</button>
+        <div class="toggle" id="toggle-text" onclick="toggleMode()">Need an account? Register here</div>
+        <div id="msg"></div>
+    </div>
+
+    <script>
+        const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
+        const socket = new WebSocket(`${wsProto}//${location.host}`);
+        let isRegister = false;
+
+        socket.onmessage = (event) => {
+            const data = JSON.parse(event.data);
+            const msg = document.getElementById("msg");
+            if (data.type === "auth_error") {
+                msg.style.color = "darkred";
+                msg.innerText = data.message;
+            } else if (data.type === "register_ok") {
+                msg.style.color = "green";
+                msg.innerText = data.message;
+            } else if (data.type === "login_ok") {
+                document.cookie = `hurdle_session=${data.session_token}; Path=/; SameSite=Lax`;
+                window.location.href = data.is_admin ? "/admin" : "/online";
+            }
+        };
+
+        function toggleMode() {
+            isRegister = !isRegister;
+            document.getElementById("form-title").innerText = isRegister ? "Register for The Hurdle" : "Login to The Hurdle";
+            document.getElementById("submit-btn").innerText = isRegister ? "Request Account" : "Login";
+            document.getElementById("toggle-text").innerText = isRegister ? "Already have an account? Login" : "Need an account? Register here";
+            document.getElementById("msg").innerText = "";
+        }
+
+        function submitAuth() {
+            const username = document.getElementById("username").value.trim();
+            const password = document.getElementById("password").value;
+            if (socket.readyState !== WebSocket.OPEN) {
+                document.getElementById("msg").innerText = "Connecting to server, try again in a second...";
+                return;
+            }
+            socket.send(JSON.stringify({
+                type: isRegister ? "register" : "login",
+                username,
+                password
+            }));
+        }
+    </script>
+</body>
+</html>
