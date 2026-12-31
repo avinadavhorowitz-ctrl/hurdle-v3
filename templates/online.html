@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <title>The Hurdle - Online 1v1</title>
+    <style>
+        body { background-color: salmon; color: black; font-family: Arial, sans-serif; text-align: center; padding: 20px; }
+        .topbar { display: flex; justify-content: space-between; align-items: center; max-width: 720px; margin: 0 auto 16px; }
+        .topbar a, .btn { background: black; color: salmon; border: none; padding: 8px 14px; cursor: pointer; font-weight: bold; margin: 4px; text-decoration: none; font-size: 14px; }
+        .panel { background: #ffe4de; border: 2px solid black; padding: 20px; max-width: 640px; margin: 16px auto; border-radius: 8px; }
+        .tile, input.tile-in { width: 48px; height: 48px; font-size: 24px; text-align: center; border: 2px solid black; margin: 2px; text-transform: lowercase; }
+        .row { display: flex; justify-content: center; }
+        .hidden { display: none; }
+        .kbd td { width: 38px; height: 38px; border: 2px solid black; font-weight: bold; }
+        .kbd { margin: 14px auto; border-collapse: collapse; }
+        input[type="text"]#secret-input { padding: 8px; font-size: 16px; border: 2px solid black; width: 160px; text-align: center; }
+    </style>
+</head>
+<body>
+    <div class="topbar">
+        <span>Logged in as <strong>{{ username }}</strong></span>
+        <div>
+            <a href="/">Solo / Pass-and-Play</a>
+            {{ admin_link }}
+            <a href="/logout">Logout</a>
+        </div>
+    </div>
+
+    <h2>The Hurdle — Online 1v1</h2>
+    <div id="status">Connecting...</div>
+
+    <div id="lobby-view" class="panel">
+        <h3>Online Players</h3>
+        <ul id="online-list" style="list-style:none; padding:0;"></ul>
+        <div id="challenge-box" class="hidden" style="margin-top:14px; padding-top:10px; border-top:2px solid black;"></div>
+    </div>
+
+    <div id="setter-pick-view" class="panel hidden">
+        <h3>You are picking the secret word for <span id="pick-opponent"></span></h3>
+        <input type="text" id="secret-input" maxlength="5" placeholder="5-letter word" />
+        <button class="btn" onclick="sendSecret()">Start Match</button>
+    </div>
+
+    <div id="waiting-view" class="panel hidden">
+        <h3>Waiting for <span id="wait-opponent"></span> to choose a secret word...</h3>
+    </div>
+
+    <div id="guesser-view" class="panel hidden">
+        <h3>Guessing <span id="guess-opponent"></span>'s word</h3>
+        <div id="board"></div>
+        <button class="btn" onclick="requestHint()">Hint</button>
+        <table class="kbd">
+            <tr><td id="q">Q</td><td id="w">W</td><td id="e">E</td><td id="r">R</td><td id="t">T</td><td id="y">Y</td><td id="u">U</td><td id="i">I</td><td id="o">O</td><td id="p">P</td></tr>
+            <tr><td id="a">A</td><td id="s">S</td><td id="d">D</td><td id="f">F</td><td id="g">G</td><td id="h">H</td><td id="j">J</td><td id="k">K</td><td id="l">L</td></tr>
+            <tr><td id="z">Z</td><td id="x">X</td><td id="c">C</td><td id="v">V</td><td id="b">B</td><td id="n">N</td><td id="m">M</td></tr>
+        </table>
+    </div>
+
+    <div id="tracker-view" class="panel hidden">
+        <h3>Tracking <span id="track-guesser"></span>'s Progress</h3>
+        <div id="tracker-rows"></div>
+    </div>
+
+    <script>
+        const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
+        const socket = new WebSocket(`${wsProto}//${location.host}`);
+
+        let currentRow = 0;
+        let currentChallengeId = null;
+        const grid = Array.from({ length: 6 }, () => Array(5).fill(""));
+
+        function showView(id) {
+            ["lobby-view", "setter-pick-view", "waiting-view", "guesser-view", "tracker-view"]
+                .forEach(v => document.getElementById(v).classList.toggle("hidden", v !== id));
+        }
+
+        socket.onmessage = (event) => {
+            const data = JSON.parse(event.data);
+
+            if (data.type === "init") {
+                document.getElementById("status").innerText = "Connected — online in lobby.";
+            } else if (data.type === "online_users") {
+                const ul = document.getElementById("online-list");
+                ul.innerHTML = data.users.length ? "" : "<li>No other players online right now.</li>";
+                data.users.forEach(u => {
+                    const li = document.createElement("li");
+                    li.innerHTML = `<strong>${u}</strong> <button class="btn" onclick="challenge('${u}')">Challenge</button>`;
+                    ul.appendChild(li);
+                });
+            } else if (data.type === "challenge_received") {
+                currentChallengeId = data.challenge_id;
+                const box = document.getElementById("challenge-box");
+                box.classList.remove("hidden");
+                box.innerHTML = `<strong>${data.from}</strong> challenged you! <button class="btn" onclick="respondChallenge(true)">Accept</button><button class="btn" onclick="respondChallenge(false)">Decline</button>`;
+            } else if (data.type === "challenge_declined") {
+                alert(`${data.by} declined your challenge.`);
+            } else if (data.type === "match_role") {
+                if (data.role === "setter") {
+                    document.getElementById("pick-opponent").innerText = data.opponent;
+                    showView("setter-pick-view");
+                } else {
+                    document.getElementById("wait-opponent").innerText = data.opponent;
+                    showView("waiting-view");
+                }
+            } else if (data.type === "tracking_start") {
+                document.getElementById("track-guesser").innerText = data.guesser;
+                document.getElementById("tracker-rows").innerHTML = "";
+                showView("tracker-view");
+            } else if (data.type === "board_start") {
+                document.getElementById("guess-opponent").innerText = data.setter;
+                buildBoard();
+                showView("guesser-view");
+            } else if (data.type === "guess_result") {
+                paintRow(data.row, data.word, data.colors);
+                if (data.won) {
+                    alert(`You won! The word was: ${data.secret}`);
+                    showView("lobby-view");
+                } else if (data.lost) {
+                    alert(`Out of guesses! The word was: ${data.secret}`);
+                    showView("lobby-view");
+                } else {
+                    currentRow = data.row + 1;
+                    enableRow(currentRow);
+                }
+            } else if (data.type === "opponent_progress") {
+                const rowDiv = document.createElement("div");
+                rowDiv.className = "row";
+                for (let i = 0; i < 5; i++) {
+                    const cell = document.createElement("div");
+                    cell.className = "tile";
+                    cell.style.backgroundColor = data.colors[i];
+                    cell.innerText = data.word[i];
+                    rowDiv.appendChild(cell);
+                }
+                document.getElementById("tracker-rows").appendChild(rowDiv);
+                if (data.won || data.lost) {
+                    alert(`Match finished! ${data.won ? "Guesser won" : "Setter won"}. Word: ${data.secret}`);
+                    showView("lobby-view");
+                }
+            } else if (data.type === "hint") {
+                alert(`Hint: the letter "${data.letter}" appears in the secret word.`);
+            } else if (data.type === "opponent_disconnected") {
+                alert(`Opponent disconnected.${data.secret ? " Word was: " + data.secret : ""}`);
+                showView("lobby-view");
+            } else if (data.type === "error") {
+                alert(data.message);
+            }
+        };
+
+        function challenge(target) {
+            socket.send(JSON.stringify({ type: "challenge_send", target }));
+        }
+        function respondChallenge(accept) {
+            document.getElementById("challenge-box").classList.add("hidden");
+            socket.send(JSON.stringify({ type: "challenge_respond", challenge_id: currentChallengeId, accept }));
+        }
+        function sendSecret() {
+            const word = document.getElementById("secret-input").value.trim().toLowerCase();
+            socket.send(JSON.stringify({ type: "set_secret", word }));
+        }
+        function buildBoard() {
+            currentRow = 0;
+            const board = document.getElementById("board");
+            board.innerHTML = "";
+            document.querySelectorAll(".kbd td").forEach(td => td.style.backgroundColor = "");
+            for (let r = 0; r < 6; r++) {
+                const rowDiv = document.createElement("div");
+                rowDiv.className = "row";
+                for (let c = 0; c < 5; c++) {
+                    grid[r][c] = "";
+                    const inp = document.createElement("input");
+                    inp.className = "tile-in";
+                    inp.maxLength = 1;
+                    inp.id = `cell-${r}-${c}`;
+                    inp.disabled = r !== 0;
+                    inp.onkeydown = (e) => handleCellKey(e, r, c);
+                    rowDiv.appendChild(inp);
+                }
+                board.appendChild(rowDiv);
+            }
+            document.getElementById("cell-0-0").focus();
+        }
+        function enableRow(r) {
+            for (let c = 0; c < 5; c++) document.getElementById(`cell-${r}-${c}`).disabled = false;
+            document.getElementById(`cell-${r}-0`).focus();
+        }
+        function handleCellKey(e, r, c) {
+            if (r !== currentRow) return;
+            const el = document.getElementById(`cell-${r}-${c}`);
+            if (e.key === "Backspace") {
+                if (!el.value && c > 0) { e.preventDefault(); document.getElementById(`cell-${r}-${c - 1}`).focus(); }
+                else grid[r][c] = "";
+            } else if (/^[a-z]$/i.test(e.key)) {
+                e.preventDefault();
+                const ch = e.key.toLowerCase();
+                el.value = ch;
+                grid[r][c] = ch;
+                if (c < 4) document.getElementById(`cell-${r}-${c + 1}`).focus();
+            } else if (e.key === "Enter") {
+                const word = grid[r].join("");
+                if (word.length === 5) socket.send(JSON.stringify({ type: "submit_guess", word }));
+            }
+        }
+        function paintRow(r, word, colors) {
+            for (let c = 0; c < 5; c++) {
+                const el = document.getElementById(`cell-${r}-${c}`);
+                el.disabled = true;
+                el.value = word[c];
+                el.style.backgroundColor = colors[c];
+                const kbd = document.getElementById(word[c]);
+                if (kbd && (colors[c] === "green" || kbd.style.backgroundColor !== "green")) {
+                    kbd.style.backgroundColor = colors[c];
+                }
+            }
+        }
+        function requestHint() {
+            socket.send(JSON.stringify({ type: "request_hint" }));
+        }
+    </script>
+</body>
+</html>
